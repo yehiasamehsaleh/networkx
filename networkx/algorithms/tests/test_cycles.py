@@ -23,6 +23,42 @@ def check_independent(basis):
     assert inc.shape[1] - rank == len(basis)
 
 
+def _assert_directed_cycle_basis(G, basis):
+    """Assert ``basis`` is a basis of the directed cycle space of ``G``.
+
+    Each cycle must be a signed-arc element of ``ker(B)`` (``B`` the node-arc
+    incidence matrix), the cycles must be independent, and there must be
+    ``m - n + c`` of them (edges - nodes + weakly connected components).
+    """
+    np = pytest.importorskip("numpy")
+
+    arcs = list(G.edges())
+    idx = {a: i for i, a in enumerate(arcs)}
+    m = len(arcs)
+    nodes = list(G)
+    nidx = {v: i for i, v in enumerate(nodes)}
+    n = len(nodes)
+    dim = m - n + nx.number_weakly_connected_components(G)
+
+    B = np.zeros((n, m))  # node-arc incidence; self-loop columns stay zero
+    for (u, v), j in idx.items():
+        if u != v:
+            B[nidx[u], j] += 1
+            B[nidx[v], j] -= 1
+
+    M = np.zeros((len(basis), m))
+    for r, cycle in enumerate(basis):
+        for u, v, s in cycle:
+            assert (u, v) in idx  # every element is an arc of G
+            assert s in (1, -1)
+            M[r, idx[(u, v)]] += s
+
+    assert len(basis) == dim
+    assert np.allclose(B @ M.T, 0)  # every cycle lies in the cycle space
+    if dim:
+        assert np.linalg.matrix_rank(M) == dim  # independent => a basis
+
+
 class TestCycles:
     @classmethod
     def setup_class(cls):
@@ -86,6 +122,65 @@ class TestCycles:
         cy = nx.cycle_basis(G)
         sort_cy = sorted(sorted(c) for c in cy)
         assert sort_cy == [[0], [0, 1, 2], [0, 2, 3], [0, 2, 6]]
+
+    def test_directed_cycle_basis(self):
+        # A directed 3-cycle: one basis cycle, every arc traversed forwards.
+        G = nx.DiGraph([(0, 1), (1, 2), (2, 0)])
+        basis = nx.directed_cycle_basis(G)
+        assert len(basis) == 1
+        assert set(basis[0]) == {(0, 1, 1), (1, 2, 1), (2, 0, 1)}
+        _assert_directed_cycle_basis(G, basis)
+
+    def test_directed_cycle_basis_backward_arc(self):
+        # No directed cycle, but the cycle space has an element that runs
+        # against the (1, 2) arc, so a sign is required.
+        G = nx.DiGraph([(0, 1), (0, 2), (1, 2)])
+        basis = nx.directed_cycle_basis(G)
+        assert len(basis) == 1
+        assert set(basis[0]) == {(0, 1, 1), (0, 2, -1), (1, 2, 1)}
+        _assert_directed_cycle_basis(G, basis)
+
+    def test_directed_cycle_basis_reciprocal_and_self_loops(self):
+        # Reciprocal arcs form a 2-cycle; self-loops are cycles on their own.
+        G = nx.DiGraph([(0, 1), (1, 0), (2, 2)])
+        basis = nx.directed_cycle_basis(G)
+        assert sorted(len(c) for c in basis) == [1, 2]
+        assert [(2, 2, 1)] in basis
+        _assert_directed_cycle_basis(G, basis)
+
+    def test_directed_cycle_basis_disconnected(self):
+        # Dimension counts weakly connected components.
+        G = nx.DiGraph([(0, 1), (1, 2), (2, 0), (5, 6), (6, 5)])
+        G.add_node(99)
+        basis = nx.directed_cycle_basis(G)
+        assert len(basis) == 2
+        _assert_directed_cycle_basis(G, basis)
+
+    def test_directed_cycle_basis_acyclic(self):
+        # A spanning forest has no non-tree arcs, so the basis is empty.
+        G = nx.DiGraph([(0, 1), (1, 2), (2, 3)])
+        assert nx.directed_cycle_basis(G) == []
+
+    def test_directed_cycle_basis_rejects_undirected(self):
+        with pytest.raises(nx.NetworkXNotImplemented):
+            nx.directed_cycle_basis(nx.Graph([(0, 1), (1, 2), (2, 0)]))
+
+    def test_directed_cycle_basis_rejects_multigraph(self):
+        with pytest.raises(nx.NetworkXNotImplemented):
+            nx.directed_cycle_basis(nx.MultiDiGraph([(0, 1), (1, 0)]))
+
+    def test_directed_cycle_basis_is_valid_basis_random(self):
+        # Across many random digraphs (reciprocal arcs, self-loops and
+        # disconnection included), the result is a genuine basis of the
+        # directed cycle space.
+        rng = random.Random(1234)
+        for _ in range(100):
+            n = rng.randint(1, 8)
+            G = nx.DiGraph()
+            G.add_nodes_from(range(n))
+            for _ in range(rng.randint(0, 2 * n)):
+                G.add_edge(rng.randrange(n), rng.randrange(n))
+            _assert_directed_cycle_basis(G, nx.directed_cycle_basis(G))
 
     def test_simple_cycles(self):
         edges = [(0, 0), (0, 1), (0, 2), (1, 2), (2, 0), (2, 1), (2, 2)]

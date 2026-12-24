@@ -7,6 +7,7 @@ Cycles
    :toctree: generated/
 
    cycle_basis
+   directed_cycle_basis
    simple_cycles
    recursive_simple_cycles
    find_cycle

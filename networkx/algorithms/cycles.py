@@ -13,6 +13,7 @@ from networkx.utils import not_implemented_for, pairwise
 
 __all__ = [
     "cycle_basis",
+    "directed_cycle_basis",
     "simple_cycles",
     "recursive_simple_cycles",
     "find_cycle",
@@ -99,6 +100,145 @@ def cycle_basis(G, root=None):
         for node in pred:
             gnodes.pop(node, None)
         root = None
+    return cycles
+
+
+def _directed_tree_walk(src, dst, pred):
+    """Return the signed-arc walk from ``src`` to ``dst`` in a spanning forest.
+
+    ``pred[node] == (parent, (a, b), sign)`` records the tree arc joining
+    ``node`` to its ``parent`` and the ``sign`` (+1/-1) for traversing that arc
+    in the ``parent -> node`` direction. The returned walk is a list of
+    ``(a, b, sign)`` tuples.
+    """
+
+    def ancestry(node):
+        chain = []
+        while node is not None:
+            chain.append(node)
+            node = pred[node][0]
+        return chain
+
+    src_chain = ancestry(src)
+    dst_chain = ancestry(dst)
+    dst_pos = {node: i for i, node in enumerate(dst_chain)}
+    lca = next(node for node in src_chain if node in dst_pos)
+
+    walk = []
+    node = src  # climb src -> lca; node -> parent reverses the stored sign
+    while node != lca:
+        parent, (a, b), sign = pred[node]
+        walk.append((a, b, -sign))
+        node = parent
+    for node in reversed(dst_chain[: dst_pos[lca]]):  # descend lca -> dst
+        _parent, (a, b), sign = pred[node]
+        walk.append((a, b, sign))
+    return walk
+
+
+@not_implemented_for("undirected")
+@not_implemented_for("multigraph")
+@nx._dispatchable
+def directed_cycle_basis(G, root=None):
+    """Returns a list of cycles which form a basis for cycles of directed ``G``.
+
+    A basis for cycles of a graph is a minimal collection of cycles such that
+    any cycle in the graph can be written as a sum of cycles in the basis. For
+    a directed graph the relevant sum is over the rationals (not GF(2), as for
+    the undirected :func:`cycle_basis`): a basis cycle may traverse an arc
+    against its direction, so each arc carries a sign. The basis has
+    ``m - n + c`` cycles, where ``m``, ``n`` and ``c`` are the number of edges,
+    nodes and weakly connected components of ``G``.
+
+    Parameters
+    ----------
+    G : NetworkX DiGraph
+    root : node, optional
+       Specify starting node for basis.
+
+    Returns
+    -------
+    A list of cycles. Each cycle is a list of ``(u, v, sign)`` tuples, where
+    ``(u, v)`` is an edge of ``G`` and ``sign`` is ``+1`` if the cycle traverses
+    it from ``u`` to ``v`` (its own direction) and ``-1`` if from ``v`` to ``u``.
+
+    Examples
+    --------
+    >>> G = nx.DiGraph([(0, 1), (1, 2), (2, 0)])
+    >>> nx.directed_cycle_basis(G)
+    [[(1, 2, 1), (2, 0, 1), (0, 1, 1)]]
+
+    An arc may be traversed backwards, which is why signs are needed. Here the
+    only basis cycle runs with ``0 -> 1`` and ``0 -> 2`` but against ``1 -> 2``,
+    even though ``G`` has no directed cycle:
+
+    >>> H = nx.DiGraph([(0, 1), (0, 2), (1, 2)])
+    >>> nx.directed_cycle_basis(H)
+    [[(1, 2, 1), (0, 2, -1), (0, 1, 1)]]
+
+    Notes
+    -----
+    This returns a *fundamental* cycle basis induced by a spanning forest of the
+    graph with arc directions dropped; edge weights are not used. Reciprocal arcs
+    (both ``u -> v`` and ``v -> u``) and self-loops are each handled as distinct
+    edges. The cycle basis of the undirected version is not in general a basis
+    for the directed cycle space [2]_, so the two cannot be interconverted by
+    dropping arc directions.
+
+    References
+    ----------
+    .. [1] Ryan, D. R. and Chen, S. "A comparison of three algorithms for
+       finding fundamental cycles in a directed graph." Networks 11, no. 1
+       (1981): 1-11. https://doi.org/10.1002/net.3230110102
+    .. [2] Kavitha, T., Liebchen, C., Mehlhorn, K., et al. "Cycle bases in
+       graphs: Characterization, algorithms, complexity, and applications."
+       Computer Science Review 3, no. 4 (2009): 199-243.
+       https://doi.org/10.1016/j.cosrev.2009.08.001
+
+    See Also
+    --------
+    cycle_basis
+    simple_cycles
+    """
+    # Build an undirected view that keeps each arc distinct (reciprocal arcs
+    # are two edges) and records how a traversal direction signs the arc.
+    adjacency = {v: [] for v in G}
+    cycles = []
+    for u, v in G.edges():
+        if u == v:
+            cycles.append([(u, v, 1)])  # a self-loop is a cycle on its own
+            continue
+        adjacency[u].append((v, (u, v), 1))  # u -> v walks arc (u, v) forward
+        adjacency[v].append((u, (u, v), -1))  # v -> u walks arc (u, v) backward
+
+    gnodes = dict.fromkeys(G)
+    tree_arcs = set()
+    pred = {}  # node -> (parent, arc, sign) for the parent -> node direction
+    while gnodes:
+        if root is None or root not in gnodes:
+            root = next(iter(gnodes))
+        pred[root] = (None, None, 0)
+        stack = [root]
+        component = [root]
+        while stack:  # walk a spanning tree of this component
+            z = stack.pop()
+            for nbr, arc, sign in adjacency[z]:
+                if nbr not in pred:
+                    pred[nbr] = (z, arc, sign)
+                    tree_arcs.add(arc)
+                    component.append(nbr)
+                    stack.append(nbr)
+        for node in component:
+            gnodes.pop(node, None)
+        root = None
+
+    # Every non-tree, non-self-loop arc closes exactly one fundamental cycle.
+    for u, v in G.edges():
+        if u == v or (u, v) in tree_arcs:
+            continue
+        cycle = [(u, v, 1)]  # arc forward, then the tree path v -> u
+        cycle.extend(_directed_tree_walk(v, u, pred))
+        cycles.append(cycle)
     return cycles
 
 
